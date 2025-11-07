@@ -1,6 +1,7 @@
 `timescale 1ns / 1ps
 
 
+// 封装了和外部的PCIe通信
 module FPGA_Top(
     // PCIe ports
     input        i_pcie_clk_p,

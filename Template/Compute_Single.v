@@ -31,6 +31,8 @@
 `ifndef ALL1 // 111111
 `define ALL1(WL) {(WL){1'b1}}
 `endif
+
+// 调用IP核，实现计算逻辑，并没有特别精细化的管理逻辑
 module Compute_Single #(parameter STA_WL = 128, ACT_WL = 1, OBS_WL = 128, RWD_WL = 1) (
     input wire i_clk,
     input wire i_ena,

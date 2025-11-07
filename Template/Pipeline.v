@@ -27,6 +27,7 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
         localparam RWD_WL = 1, X_WL = 32, X_DOT_WL = 32, THETA_WL = 32, THETA_DOT_WL = 32, ACT_WL = 1;
         localparam STA_WL = X_WL + X_DOT_WL + THETA_WL + THETA_DOT_WL; // 128 (a multiple of DATA_WL)
         localparam OBS_WL = STA_WL; // 128 (a multiple of DATA_WL)
+        // 同时管理160个环境
         localparam ENV_NUM = 160; // a multiple of DATA_WL and PE_NUM
 
         localparam SRC_ENV_WD_NUM  = 30'd5; // STA_WL/DATA_WL + 1
@@ -43,12 +44,15 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
         localparam RWD_CNT  = DST_ENV_WD_NUM - 2; // 4
         localparam DONE_CNT = DST_ENV_WD_NUM - 1; // 5
 
+        // 80个时钟周期完成一批计算
         localparam CMPT_LATENCY = 32'd80;
+        // 使用20个PE同时进行计算
         localparam PE_NUM       = 30'd20;  // (RWD_WL == DATA_WL) ? CMPT_LATENCY/(DST_ENV_WD_NUM-1) : CMPT_LATENCY/(DST_ENV_WD_NUM-2)
 
         localparam STA_RAM_ADDR_WL = 8;    // log₂(SW_ENV_NUM/PE_NUM)
         localparam STA_RAM_DATA_WL = 2580; // PE_NUM*(STA_WL+1)
 
+    // 6状态流水线
     localparam IDLE   = 3'd0;
     localparam RD_ACT = 3'd1; // read 
     localparam RD_REG = 3'd4; // read the first ENV_NUM environment states into all_src_sta and all_init_sta
@@ -268,6 +272,9 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
                         init_sta_valid <= 1'b0;
                     end
                 end
+                // RD_REG 状态 - 读取前160个环境状态到寄存器
+                // 将前160个环境的状态从BRAM读入寄存器 all_src_sta 和 all_init_sta
+                // 使用移位寄存器逐字（32bit）读入
                 RD_REG: begin
                     if (last_state == RD_REG) begin
                         all_src_sta  <= {i_data,  all_src_sta[ENV_NUM*STA_WL-1:DATA_WL]};
@@ -277,6 +284,8 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
                         end
                     end
                 end
+                // RD_RAM 状态 - 读取剩余环境状态到片上RAM
+                // 如果总环境数>160，将剩余环境状态存入 u_Src_Sta_RAM 和 u_Init_Sta_RAM
                 RD_RAM: begin
                     if (next_state != RD_RAM) begin
                         init_sta_valid <= 1'b1;
@@ -307,6 +316,8 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
             all_src_act <= `ZERO(SW_ENV_NUM*ACT_WL);
         end else begin
             case (state)
+                // RD_ACT 状态 - 读取所有动作
+                // 读取所有160个环境的动作到 all_src_act
                 RD_ACT: begin
                     if (last_state == RD_ACT) begin
                         case (last_src_env_cnt)
@@ -624,8 +635,14 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
                 state      <= next_state;
             end
         end
+        // 状态转移逻辑
+        // IDLE → RD_REG → RD_RAM → RD_ACT → CMPT → DONE → IDLE
+        // ↑                                              ↓
+        // └──────────────────────────────────────────────┘
         always @(*) begin
             case (state)
+                // 检测 START_FLAG（值为1）开始计算
+                // 检测 CLR_FLAG（值为2）重置所有环境
                 IDLE:    next_state = (last_state != IDLE) ? IDLE :
                                       (i_data == CLR_FLAG) ? RD_REG :
                                       |i_data ? RD_ACT : IDLE;
@@ -639,6 +656,11 @@ module Pipeline #(parameter DATA_WL = 32'd32, ADDR_WL = 32'd32, WEA_WL = 32'd4, 
             endcase
         end
 
+    // 实际的并行计算，里面封装了PE
+    // 1. 每次送入20个环境的状态和动作到20个PE
+    // 2. 80个时钟周期后输出结果
+    // 3. 同时开始写回结果并加载下一批20个环境
+    // 4. 循环8次处理完160个环境
     Compute #(.PE_NUM(PE_NUM), .STA_WL(STA_WL), .ACT_WL(ACT_WL), .OBS_WL(OBS_WL), .RWD_WL(RWD_WL)) u_Compute(
         .i_clk   ( i_clk   ),
         .i_rstn  ( i_rstn  ),
